@@ -3,6 +3,7 @@ mod board;
 mod brief;
 mod mcp;
 mod runner;
+mod usage;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -70,6 +71,18 @@ enum Action {
         project: String,
         task: String,
     },
+    /// Preview approximate input and output tokens before dispatch.
+    Estimate {
+        project: String,
+        task: String,
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..=1000))]
+        expected_turns: u32,
+    },
+    /// Read the estimate and provider-reported usage for each task attempt.
+    Usage {
+        project: String,
+        task: String,
+    },
     Questions {
         project: String,
     },
@@ -90,6 +103,8 @@ enum Action {
         checkout: PathBuf,
         #[arg(long)]
         write: bool,
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..=1000))]
+        expected_turns: u32,
         /// Explicitly approve one exact sandboxed Antigravity command for this run. Repeat as needed.
         #[arg(long)]
         allow_agy_command: Vec<String>,
@@ -108,6 +123,19 @@ enum Action {
         checkout: PathBuf,
         #[arg(long)]
         report: PathBuf,
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..=1000))]
+        expected_turns: u32,
+        #[arg(long, value_parser = clap::value_parser!(i64).range(0..))]
+        input_tokens: Option<i64>,
+        #[arg(long, value_parser = clap::value_parser!(i64).range(0..))]
+        output_tokens: Option<i64>,
+        /// Mark counters that cover only the last model request.
+        #[arg(long)]
+        final_request_usage: bool,
+        #[arg(long)]
+        actual_model: Option<String>,
+        #[arg(long)]
+        actual_effort: Option<String>,
     },
     Recover {
         project: String,
@@ -213,6 +241,19 @@ fn main() -> Result<()> {
         } => db.assign(&project, &task, provider, &model, effort.as_deref())?,
         Action::List { project } => board::print_json(&db.list(&project, None)?)?,
         Action::Show { project, task } => board::print_json(&db.show(&project, &task)?)?,
+        Action::Estimate {
+            project,
+            task,
+            expected_turns,
+        } => {
+            let selected = db.show(&project, &task)?;
+            board::print_json(&usage::estimate(
+                &selected.handoff,
+                &selected.report,
+                expected_turns,
+            ))?;
+        }
+        Action::Usage { project, task } => board::print_json(&db.usage(&project, &task)?)?,
         Action::Questions { project } => board::print_json(&db.questions(&project)?)?,
         Action::Answer {
             project,
@@ -225,11 +266,20 @@ fn main() -> Result<()> {
             task,
             checkout,
             write,
+            expected_turns,
             allow_agy_command,
         } => {
             // Make an explicit --db path available to the spawned hooks regardless of cwd.
             env::set_var("SWARM_BOARD_DB", std::fs::canonicalize(&path)?);
-            runner::run(&db, &project, &task, &checkout, write, &allow_agy_command)?;
+            runner::run(
+                &db,
+                &project,
+                &task,
+                &checkout,
+                write,
+                &allow_agy_command,
+                expected_turns,
+            )?;
         }
         Action::Checkpoint {
             project,
@@ -241,6 +291,12 @@ fn main() -> Result<()> {
             task,
             checkout,
             report,
+            expected_turns,
+            input_tokens,
+            output_tokens,
+            final_request_usage,
+            actual_model,
+            actual_effort,
         } => {
             let checkout = checkout.canonicalize()?;
             if runner::git_dir(&checkout, "--git-common-dir")? != db.root(&project)? {
@@ -251,6 +307,21 @@ fn main() -> Result<()> {
                 &task,
                 &checkout.to_string_lossy(),
                 &std::fs::read_to_string(report)?,
+                expected_turns,
+                &usage::Actual {
+                    input_tokens,
+                    output_tokens,
+                    model: actual_model,
+                    effort: actual_effort,
+                    source: (input_tokens.is_some() || output_tokens.is_some()).then_some(
+                        if final_request_usage {
+                            "native_final_request"
+                        } else {
+                            "native_run"
+                        },
+                    ),
+                    ..usage::Actual::default()
+                },
             )?;
         }
         Action::Recover { project, task } => db.recover(&project, &task)?,

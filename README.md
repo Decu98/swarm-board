@@ -173,6 +173,27 @@ swarm-board body-report example export-review --checkout "$checkout" --report "$
 Use the BODY's actual checkout. Swarm Board records the finished report as `review`, or
 `needs_input` if the report begins with `SWARM_NEEDS_INPUT`.
 
+### Estimate and measure job tokens
+
+After adding a task, run `swarm-board estimate <project> <task> --expected-turns 5`
+before dispatch. A turn here means a model request, including requests after tool calls.
+Pick the number of requests based on scope. The estimate uses the handoff and checkpoint
+size, plus allowances for instructions, tool results, and output. It estimates cumulative
+input and output across the job. Context windows and subscription quota are separate checks.
+Use the same `--expected-turns` value on `run` or `body-report` to record the estimate.
+
+Read attempt history with `swarm-board usage <project> <task>`. Each row shows the
+dispatched provider, model and effort, the estimate, and available actual counts. The
+runner reads terminal usage from Claude Code, Codex, and Antigravity, including failed
+runs when the provider emitted counts. Claude input includes cache reads and writes.
+Known cache counters are also shown separately. Unknown measurements are JSON `null`.
+
+For native BODY runs, pass measured `--input-tokens` and `--output-tokens` to
+`body-report` when the host exposes them. Include cached tokens in the input total.
+Add `--final-request-usage` if the counters cover only the last model request, as with
+Claude's foreground Agent hook. Pass `--actual-model` and `--actual-effort` when observed.
+Leave unavailable counts and observed settings unset.
+
 ## Worker questions and user decisions
 
 The lead checks for unresolved choices before dispatch and asks the user through the main

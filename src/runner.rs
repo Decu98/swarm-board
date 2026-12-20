@@ -1,6 +1,7 @@
 use crate::{
     agy,
     board::{Board, Task},
+    usage::{self, Actual},
 };
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
@@ -38,6 +39,7 @@ pub fn run(
     checkout: &Path,
     write: bool,
     commands: &[String],
+    expected_turns: u32,
 ) -> Result<()> {
     let checkout = checkout.canonicalize()?;
     let root = db.root(project)?;
@@ -52,9 +54,26 @@ pub fn run(
         bail!("--allow-agy-command is only supported for Antigravity tasks");
     }
     agy::validate_commands(commands)?;
-    let run = db.start(project, task, &checkout.to_string_lossy(), &selected, write)?;
-    let outcome = invoke(project, run, &selected, &checkout, write, commands);
-    db.finish(run, outcome.as_ref().ok().map(String::as_str))?;
+    let estimate = usage::estimate(&selected.handoff, &selected.report, expected_turns);
+    let run = db.start(
+        project,
+        task,
+        &checkout.to_string_lossy(),
+        &selected,
+        write,
+        &estimate,
+    )?;
+    let mut actual = Actual::default();
+    let outcome = invoke(
+        project,
+        run,
+        &selected,
+        &checkout,
+        write,
+        commands,
+        &mut actual,
+    );
+    db.finish(run, outcome.as_ref().ok().map(String::as_str), &actual)?;
     println!("{}", outcome?);
     Ok(())
 }
@@ -66,6 +85,7 @@ fn invoke(
     checkout: &Path,
     write: bool,
     commands: &[String],
+    actual: &mut Actual,
 ) -> Result<String> {
     let mut prompt = format!("You are a BODY for project {project}, task {}. Follow the repository rules and scope. HEAD owns user decisions and delegation. Do not dispatch other agents. Return a short report to HEAD with files, checks, blockers, and next action. Do not include secrets or raw transcripts.\n\n{}", task.card.task, task.handoff);
     prompt.insert_str(0, "If a decision blocks your work and the handoff or repository does not answer it, do not ask the user directly or guess. Start your final report with SWARM_NEEDS_INPUT on its own line. List numbered questions for HEAD, the choices and what each answer changes, followed by any progress and the next step. Use this marker only for questions that need an answer before work can continue.\n\n");
@@ -166,31 +186,43 @@ fn invoke(
     let sent = writer
         .join()
         .map_err(|_| anyhow::anyhow!("Worker input thread failed"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let answer = report(provider, &stdout, actual);
     if !output.status.success() {
         bail!("{executable} exited with {}", output.status);
     }
     sent?;
-    let stdout = String::from_utf8(output.stdout)?;
-    report(provider, &stdout).context("Worker exited without a successful final report")
+    answer.context("Worker exited without a successful final report")
 }
 
-fn report(provider: &str, stdout: &str) -> Option<String> {
-    let events = stdout
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok());
+fn report(provider: &str, stdout: &str, actual: &mut Actual) -> Option<String> {
+    let document = (provider == "claude")
+        .then(|| serde_json::from_str::<Value>(stdout).ok())
+        .flatten();
+    let lines = if document.is_some() { "" } else { stdout };
+    let events = document.into_iter().chain(
+        lines
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok()),
+    );
     let mut answer = None;
+    let mut failed = false;
     for event in events {
         match provider {
-            "claude" if event["is_error"] == false => {
-                answer = event["result"].as_str().map(str::to_owned)
+            "claude" if event["is_error"].is_boolean() => {
+                *actual = Actual::from_provider(provider, &event);
+                failed |= event["is_error"] == true;
+                answer = event["result"].as_str().map(str::to_owned);
             }
             "antigravity" if event["event"] == "result" => {
-                if event["result"]["status"] != "SUCCESS" {
-                    return None;
-                }
+                *actual = Actual::from_provider(provider, &event);
+                failed |= event["result"]["status"] != "SUCCESS";
                 answer = event["result"]["response"].as_str().map(str::to_owned);
             }
-            "codex" if event["type"] == "turn.failed" => return None,
+            "codex" if event["type"] == "turn.failed" => failed = true,
+            "codex" if event["type"] == "turn.completed" => {
+                *actual = Actual::from_provider(provider, &event);
+            }
             "codex"
                 if event["type"] == "item.completed"
                     && event["item"]["type"] == "agent_message" =>
@@ -200,5 +232,42 @@ fn report(provider: &str, stdout: &str) -> Option<String> {
             _ => {}
         }
     }
-    answer.filter(|s| !s.trim().is_empty())
+    answer.filter(|s| !failed && !s.trim().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_only_provider_result_usage() {
+        let cases = [
+            ("claude", r#"{
+                "is_error":false,"result":"Done",
+                "usage":{"input_tokens":10,"cache_creation_input_tokens":20,
+                         "cache_read_input_tokens":30,"output_tokens":5},
+                "modelUsage":{"claude-example":{}}
+            }"#, Some("Done"), Some(60), Some(30), Some(5)),
+            ("codex", concat!(
+                "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"Done\"}}\n",
+                "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":100,\"cached_input_tokens\":80,\"output_tokens\":7}}",
+            ), Some("Done"), Some(100), Some(80), Some(7)),
+            ("antigravity", concat!(
+                "{\"event\":\"step_update\",\"step_update\":{\"usage\":{\"output_tokens\":4}}}\n",
+                "{\"event\":\"result\",\"result\":{\"status\":\"ERROR\",\"usage\":{\"input_tokens\":90,\"cache_read_tokens\":70,\"output_tokens\":9}}}",
+            ), None, Some(90), Some(70), Some(9)),
+            ("antigravity", r#"{"event":"result","result":{"status":"SUCCESS","response":"Done"}}"#,
+                Some("Done"), None, None, None),
+        ];
+        for (provider, stdout, answer, input, cache, output) in cases {
+            let mut actual = Actual::default();
+            assert_eq!(report(provider, stdout, &mut actual).as_deref(), answer);
+            assert_eq!(actual.input_tokens, input);
+            assert_eq!(actual.cached_input_tokens, cache);
+            assert_eq!(actual.output_tokens, output);
+            if provider == "claude" {
+                assert_eq!(actual.model.as_deref(), Some("claude-example"));
+            }
+        }
+    }
 }
