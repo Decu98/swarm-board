@@ -38,6 +38,5 @@ evidence. Label unresolved items as open decisions. Never convert a guess or pro
 option into a project rule. Continue independent work while waiting, but do not implement
 behavior that depends on an unanswered requirement.
 
-If running as a delegated Swarm Board worker, follow the assignment's file scope. Report
-missing guidance or questions to the lead rather than writing root rules or inventing answers.
-The lead owns the brief unless the handoff explicitly assigns that edit.
+If running as a Swarm Board BODY, follow the assignment's file scope. Report missing guidance
+or questions to HEAD. HEAD owns the brief unless the handoff explicitly assigns that edit.

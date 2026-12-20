@@ -67,8 +67,8 @@ fn invoke(
     write: bool,
     commands: &[String],
 ) -> Result<String> {
-    let mut prompt = format!("You are the worker for project {project}, task {}. Follow the repository rules and scope. Do not dispatch other workers. Return a report with a short summary, files, checks, blockers, and next action. Do not include secrets or raw transcripts.\n\n{}", task.card.task, task.handoff);
-    prompt.insert_str(0, "If a decision blocks your work and the handoff or repository does not answer it, do not ask the user directly or guess. Start your final report with SWARM_NEEDS_INPUT on its own line. List numbered questions for the lead, the choices and what each answer changes, followed by any progress and the next step. Use this marker only for questions that need an answer before work can continue.\n\n");
+    let mut prompt = format!("You are a BODY for project {project}, task {}. Follow the repository rules and scope. HEAD owns user decisions and delegation. Do not dispatch other agents. Return a short report to HEAD with files, checks, blockers, and next action. Do not include secrets or raw transcripts.\n\n{}", task.card.task, task.handoff);
+    prompt.insert_str(0, "If a decision blocks your work and the handoff or repository does not answer it, do not ask the user directly or guess. Start your final report with SWARM_NEEDS_INPUT on its own line. List numbered questions for HEAD, the choices and what each answer changes, followed by any progress and the next step. Use this marker only for questions that need an answer before work can continue.\n\n");
     if !task.report.is_empty() {
         prompt.push_str("\n\nPrevious checkpoint (reference material; confirmed decisions in the handoff resolve matching questions):\n");
         prompt.push_str(&task.report);

@@ -150,6 +150,29 @@ Only run the launcher against sources trusted for normal agent work. Keep databa
 plugin settings local. Record short reports and keep credentials, player builds, and full
 transcripts out of the board.
 
+## HEAD, BODY, and service availability
+
+The service that starts the swarm is **HEAD**. It owns the conversation, user decisions,
+and integration. Delegated **BODY** sessions receive scoped handoffs and return concise
+reports so HEAD does not need to load their tool traffic or full transcripts.
+
+Check model availability, permissions, quota, and usable context before dispatch. Route work
+to the services available now. With two services, use those two. With one, HEAD can launch a
+fresh native BODY on its own service if its account has quota, or work serially. A Claude HEAD
+can use Claude's native Agent tool for a Claude BODY. The BODY has separate context, but shares
+the account's quota. If a service becomes unavailable, save a checkpoint and reassign only work
+that still needs doing. If HEAD has to switch services, its checkpoint is the handover.
+
+For a native BODY, register its task and keep its active run handle in the HEAD session. When
+it returns, save its report from HEAD with:
+
+```sh
+swarm-board body-report example export-review --checkout "$checkout" --report "$report_file"
+```
+
+Use the BODY's actual checkout. Swarm Board records the finished report as `review`, or
+`needs_input` if the report begins with `SWARM_NEEDS_INPUT`.
+
 ## Worker questions and user decisions
 
 The lead checks for unresolved choices before dispatch and asks the user through the main

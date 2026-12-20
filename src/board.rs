@@ -252,18 +252,7 @@ impl Board {
 
     pub fn finish(&self, run: i64, report: Option<&str>) -> Result<()> {
         let tx = self.0.unchecked_transaction()?;
-        let state = match report {
-            Some(report)
-                if report
-                    .lines()
-                    .find(|line| !line.trim().is_empty())
-                    .is_some_and(|line| line.trim() == NEEDS_INPUT) =>
-            {
-                "needs_input"
-            }
-            Some(_) => "review",
-            None => "blocked",
-        };
+        let state = report.map(report_state).unwrap_or("blocked");
         if tx.execute(
             "UPDATE runs SET state=?2 WHERE id=?1 AND state='running'",
             params![run, state],
@@ -281,6 +270,34 @@ impl Board {
         )?;
         tx.execute(
             "INSERT INTO events(run,kind,event_key) VALUES (?1,'runner',?2)",
+            params![run, state],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn body_report(&self, project: &str, task: &str, checkout: &str, report: &str) -> Result<()> {
+        let report = report.trim_start_matches('\u{feff}').trim();
+        if report.is_empty() {
+            bail!("The BODY report is empty");
+        }
+        let state = report_state(report);
+        let tx = self.0.unchecked_transaction()?;
+        if tx.execute(
+            "UPDATE tasks SET status=?3,report=?4,summary=?5
+             WHERE project=?1 AND id=?2 AND status='ready'",
+            params![project, task, state, report, summary(report)],
+        )? != 1 {
+            bail!("Only a ready task accepts a native BODY report");
+        }
+        tx.execute(
+            "INSERT INTO runs(project,task,provider,checkout,state,writes)
+             SELECT project,id,provider,?3,?4,0 FROM tasks WHERE project=?1 AND id=?2",
+            params![project, task, checkout, state],
+        )?;
+        let run = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO events(run,kind,event_key) VALUES (?1,'body_report',?2)",
             params![run, state],
         )?;
         tx.commit()?;
@@ -381,6 +398,14 @@ fn validate_id(id: &str) -> Result<()> {
         bail!("IDs use 1–64 lowercase letters, digits or hyphens");
     }
     Ok(())
+}
+
+fn report_state(report: &str) -> &'static str {
+    if report.lines().map(str::trim).find(|line| !line.is_empty()) == Some(NEEDS_INPUT) {
+        "needs_input"
+    } else {
+        "review"
+    }
 }
 
 fn summary(report: &str) -> String {
