@@ -65,6 +65,10 @@ the project automatically.
 1. Reuse an existing task when it covers the work. For a new substantial task, write a
    Markdown handoff with the goal, base commit, file scope, and acceptance checks. Register it:
    `swarm-board add <project> <task> --title "<title>" --provider <claude|codex|antigravity> --model <model-id> --handoff <path>`.
+   Before dispatch, run `swarm-board estimate <project> <task> --expected-turns <count>`.
+   Count expected model requests, including tool round trips, and pass the same value to
+   `run` or `body-report`. Use the rough estimate alongside provider checks. Cumulative
+   job usage can exceed the session context size across many requests.
 2. Register substantial lead work too. At milestones, save the worktree and branch, completed
    changes, verification, blockers, and next step with
    `swarm-board checkpoint <project> <task> --report <path>`. A direct lead task stays `ready`
@@ -78,6 +82,10 @@ the project automatically.
    Give any writing BODY an isolated linked worktree. After it returns,
    save its short report with `swarm-board body-report <project> <task> --checkout <path> --report <path>`.
    Use the BODY's actual checkout. Reports can carry `SWARM_NEEDS_INPUT` just like CLI runs.
+   CLI BODY usage is collected automatically. For native BODY, include only host-measured
+   `--input-tokens` (including cache), `--output-tokens`, `--actual-model`, and `--actual-effort`
+   when available. Add `--final-request-usage` for last-request counters. Use
+   `swarm-board usage <project> <task>` to inspect estimate and actuals for each attempt.
 4. For takeover, read the handoff and checkpoint, confirm the prior worker stopped, then inspect
    its checkout. For an interrupted runner still marked running, use
    `swarm-board recover <project> <task>` after confirming it stopped. To hand a ready or blocked

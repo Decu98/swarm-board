@@ -1,4 +1,7 @@
-use crate::Provider;
+use crate::{
+    usage::{self, Actual, Estimate},
+    Provider,
+};
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
@@ -52,6 +55,15 @@ impl Board {
                provider TEXT NOT NULL, checkout TEXT NOT NULL, state TEXT NOT NULL,
                writes INTEGER NOT NULL,
                FOREIGN KEY(project,task) REFERENCES tasks(project,id)
+             );
+             CREATE TABLE IF NOT EXISTS run_usage (
+               run INTEGER PRIMARY KEY REFERENCES runs(id),
+               model TEXT NOT NULL, effort TEXT,
+               estimated_input_tokens INTEGER NOT NULL, estimated_output_tokens INTEGER NOT NULL,
+               expected_turns INTEGER NOT NULL,
+               input_tokens INTEGER, output_tokens INTEGER,
+               cached_input_tokens INTEGER, cache_write_input_tokens INTEGER,
+               actual_model TEXT, actual_effort TEXT, usage_source TEXT
              );
              CREATE TABLE IF NOT EXISTS events (
                run INTEGER NOT NULL REFERENCES runs(id), kind TEXT NOT NULL,
@@ -207,6 +219,23 @@ impl Board {
             .with_context(|| format!("Unknown task '{project}/{task}'"))
     }
 
+    pub fn usage(&self, project: &str, task: &str) -> Result<Vec<Value>> {
+        self.show(project, task)?;
+        let mut stmt = self.0.prepare(
+            "SELECT json_object(
+               'run',r.id,'provider',r.provider,'state',r.state,'model',u.model,'effort',u.effort,
+               'estimated_input_tokens',u.estimated_input_tokens,
+               'estimated_output_tokens',u.estimated_output_tokens,'expected_turns',u.expected_turns,
+               'input_tokens',u.input_tokens,'output_tokens',u.output_tokens,
+               'cached_input_tokens',u.cached_input_tokens,'cache_write_input_tokens',u.cache_write_input_tokens,
+               'actual_model',u.actual_model,'actual_effort',u.actual_effort,'usage_source',u.usage_source)
+             FROM runs r LEFT JOIN run_usage u ON u.run=r.id
+             WHERE r.project=?1 AND r.task=?2 ORDER BY r.id DESC",
+        )?;
+        let rows = stmt.query_map(params![project, task], |row| row.get::<_, String>(0))?;
+        rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+    }
+
     pub fn start(
         &self,
         project: &str,
@@ -214,6 +243,7 @@ impl Board {
         checkout: &str,
         selected: &Task,
         writes: bool,
+        estimate: &Estimate,
     ) -> Result<i64> {
         let tx = self.0.unchecked_transaction()?;
         if tx.execute(
@@ -246,11 +276,12 @@ impl Board {
             params![project, task, selected.card.assigned, checkout, writes],
         )?;
         let run = tx.last_insert_rowid();
+        record_estimate(&tx, run, selected, estimate)?;
         tx.commit()?;
         Ok(run)
     }
 
-    pub fn finish(&self, run: i64, report: Option<&str>) -> Result<()> {
+    pub fn finish(&self, run: i64, report: Option<&str>, actual: &Actual) -> Result<()> {
         let tx = self.0.unchecked_transaction()?;
         let state = report.map(report_state).unwrap_or("blocked");
         if tx.execute(
@@ -260,6 +291,7 @@ impl Board {
         {
             bail!("Run {run} is no longer active");
         }
+        record_actual(&tx, run, actual)?;
         let summary = report
             .map(summary)
             .unwrap_or_else(|| "Runner stopped before returning a report.".into());
@@ -276,18 +308,29 @@ impl Board {
         Ok(())
     }
 
-    pub fn body_report(&self, project: &str, task: &str, checkout: &str, report: &str) -> Result<()> {
+    pub fn body_report(
+        &self,
+        project: &str,
+        task: &str,
+        checkout: &str,
+        report: &str,
+        expected_turns: u32,
+        actual: &Actual,
+    ) -> Result<()> {
         let report = report.trim_start_matches('\u{feff}').trim();
         if report.is_empty() {
             bail!("The BODY report is empty");
         }
         let state = report_state(report);
         let tx = self.0.unchecked_transaction()?;
+        let selected = self.show(project, task)?;
+        let estimate = usage::estimate(&selected.handoff, &selected.report, expected_turns);
         if tx.execute(
             "UPDATE tasks SET status=?3,report=?4,summary=?5
              WHERE project=?1 AND id=?2 AND status='ready'",
             params![project, task, state, report, summary(report)],
-        )? != 1 {
+        )? != 1
+        {
             bail!("Only a ready task accepts a native BODY report");
         }
         tx.execute(
@@ -296,6 +339,8 @@ impl Board {
             params![project, task, checkout, state],
         )?;
         let run = tx.last_insert_rowid();
+        record_estimate(&tx, run, &selected, &estimate)?;
+        record_actual(&tx, run, actual)?;
         tx.execute(
             "INSERT INTO events(run,kind,event_key) VALUES (?1,'body_report',?2)",
             params![run, state],
@@ -338,7 +383,7 @@ impl Board {
                 |row| row.get::<_, i64>(0),
             )
             .context("No active run to recover")?;
-        self.finish(run, None)
+        self.finish(run, None, &Actual::default())
     }
 
     pub fn hook(&self, provider: Provider, payload: serde_json::Result<Value>) -> Result<()> {
@@ -397,6 +442,33 @@ fn validate_id(id: &str) -> Result<()> {
     {
         bail!("IDs use 1–64 lowercase letters, digits or hyphens");
     }
+    Ok(())
+}
+
+fn record_estimate(db: &Connection, run: i64, task: &Task, estimate: &Estimate) -> Result<()> {
+    db.execute(
+        "INSERT INTO run_usage(run,model,effort,estimated_input_tokens,estimated_output_tokens,expected_turns)
+         VALUES (?1,?2,?3,?4,?5,?6)",
+        params![run, task.model, task.effort, estimate.input_tokens, estimate.output_tokens, estimate.expected_turns],
+    )?;
+    Ok(())
+}
+
+fn record_actual(db: &Connection, run: i64, actual: &Actual) -> Result<()> {
+    db.execute(
+        "UPDATE run_usage SET input_tokens=?2,output_tokens=?3,cached_input_tokens=?4,
+         cache_write_input_tokens=?5,actual_model=?6,actual_effort=?7,usage_source=?8 WHERE run=?1",
+        params![
+            run,
+            actual.input_tokens,
+            actual.output_tokens,
+            actual.cached_input_tokens,
+            actual.cache_write_input_tokens,
+            actual.model,
+            actual.effort,
+            actual.source
+        ],
+    )?;
     Ok(())
 }
 

@@ -118,9 +118,21 @@ fn records_native_body_reports_and_questions() {
             "claude",
             "--model",
             "sonnet",
+            "--effort",
+            "medium",
             "--handoff",
             "handoff.md",
         ]));
+        let output = checked(test_board(&scratch.0).args([
+            "estimate",
+            "example",
+            task,
+            "--expected-turns",
+            "2",
+        ]));
+        let estimate: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(estimate["input_tokens"], 22010);
+        assert_eq!(estimate["output_tokens"], 2000);
         fs::write(scratch.0.join("report.md"), report).unwrap();
         let report_args = [
             "body-report",
@@ -130,8 +142,25 @@ fn records_native_body_reports_and_questions() {
             ".",
             "--report",
             "report.md",
+            "--expected-turns",
+            "2",
         ];
-        checked(test_board(&scratch.0).args(report_args));
+        let mut command = test_board(&scratch.0);
+        command.args(report_args);
+        if task == "complete" {
+            command.args([
+                "--input-tokens",
+                "200",
+                "--output-tokens",
+                "0",
+                "--final-request-usage",
+                "--actual-model",
+                "claude-example",
+                "--actual-effort",
+                "high",
+            ]);
+        }
+        checked(&mut command);
         let output = checked(test_board(&scratch.0).args(["show", "example", task]));
         let record: serde_json::Value = serde_json::from_slice(&output).unwrap();
         assert_eq!(record["card"]["status"], status);
@@ -142,10 +171,67 @@ fn records_native_body_reports_and_questions() {
         assert!(!record["checkout"].as_str().unwrap().is_empty());
         let duplicate = test_board(&scratch.0).args(report_args).output().unwrap();
         assert!(!duplicate.status.success());
+        let output = checked(test_board(&scratch.0).args(["usage", "example", task]));
+        let usage: Vec<serde_json::Value> = serde_json::from_slice(&output).unwrap();
+        assert_eq!(usage.len(), 1);
+        assert_eq!(usage[0]["estimated_input_tokens"], estimate["input_tokens"]);
+        assert_eq!(
+            usage[0]["estimated_output_tokens"],
+            estimate["output_tokens"]
+        );
+        assert_eq!(usage[0]["model"], "sonnet");
+        assert_eq!(usage[0]["effort"], "medium");
+        if task == "complete" {
+            assert_eq!(usage[0]["input_tokens"], 200);
+            assert_eq!(usage[0]["output_tokens"], 0);
+            assert_eq!(usage[0]["usage_source"], "native_final_request");
+            assert_eq!(usage[0]["actual_model"], "claude-example");
+            assert_eq!(usage[0]["actual_effort"], "high");
+        } else {
+            assert!(usage[0]["input_tokens"].is_null());
+            assert!(usage[0]["usage_source"].is_null());
+        }
     }
 
     let output = checked(test_board(&scratch.0).args(["questions", "example"]));
     let questions: Vec<serde_json::Value> = serde_json::from_slice(&output).unwrap();
     assert_eq!(questions.len(), 1);
     assert_eq!(questions[0]["task"], "question");
+
+    fs::write(scratch.0.join("answers.md"), "Use plain text.").unwrap();
+    checked(test_board(&scratch.0).args([
+        "answer",
+        "example",
+        "question",
+        "--answers",
+        "answers.md",
+    ]));
+    checked(test_board(&scratch.0).args([
+        "assign",
+        "example",
+        "question",
+        "--provider",
+        "codex",
+        "--model",
+        "example-model",
+        "--effort",
+        "low",
+    ]));
+    fs::write(scratch.0.join("report.md"), "Used plain text.").unwrap();
+    checked(test_board(&scratch.0).args([
+        "body-report",
+        "example",
+        "question",
+        "--checkout",
+        ".",
+        "--report",
+        "report.md",
+    ]));
+    let output = checked(test_board(&scratch.0).args(["usage", "example", "question"]));
+    let history: Vec<serde_json::Value> = serde_json::from_slice(&output).unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0]["model"], "example-model");
+    assert_eq!(history[0]["effort"], "low");
+    assert_eq!(history[1]["model"], "sonnet");
+    assert_eq!(history[1]["effort"], "medium");
 }
