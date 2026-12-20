@@ -1,0 +1,7 @@
+{
+  "name": "local-swarm-board",
+  "owner": { "name": "PathOfGemini" },
+  "plugins": [
+    { "name": "swarm-board", "source": "./swarm-board" }
+  ]
+}

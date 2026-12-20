@@ -1,0 +1,8 @@
+{
+  "name": "swarm-board",
+  "version": "0.3.0",
+  "author": { "name": "PathOfGemini" },
+  "license": "MIT",
+  "description": "Project briefs, precise scope questions, and project-scoped task handovers.",
+  "hooks": "./hooks/claude.json"
+}

@@ -1,0 +1,6 @@
+{
+  "hooks": {
+    "SessionStart": [{ "matcher": "startup|resume|clear|compact|fork", "hooks": [{ "type": "command", "command": "swarm-board brief-hook claude", "timeout": 10 }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "swarm-board hook claude", "timeout": 10 }] }]
+  }
+}

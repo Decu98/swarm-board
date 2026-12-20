@@ -1,0 +1,131 @@
+# Swarm Board
+
+Swarm Board is a standalone Rust tool for handoffs across Claude Code, Codex, and
+Antigravity CLI. The lead can delegate work, collect worker questions, and send confirmed
+answers back to the right tasks. A local SQLite database keeps project task lists, run
+history, and checkpoints. Swarm Board works across separate Git repositories and worktrees.
+
+## Install
+
+From a Swarm Board source checkout, build with Rust and Cargo. On Windows, use an MSVC
+developer shell. The executable must be on `PATH` for whichever CLI you use. Install only
+the plugin entries for the clients you have.
+
+```powershell
+cargo install --locked --path .
+$marketplace = (Resolve-Path marketplace).Path
+claude plugin marketplace add $marketplace
+claude plugin install swarm-board@local-swarm-board
+codex plugin marketplace add $marketplace
+codex plugin add swarm-board@local-swarm-board
+agy plugin install (Join-Path $marketplace 'antigravity')
+```
+
+Restart active CLI sessions after installing. Codex requires reviewing this plugin's
+command hook in `/hooks` before it runs. The Claude and Codex plugin definitions are
+published to local marketplaces, and Antigravity installs the local bundle directly.
+[Claude hooks](https://code.claude.com/docs/en/hooks)
+· [Codex plugin hooks](https://learn.chatgpt.com/docs/hooks)
+· [Antigravity plugin hooks](https://antigravity.google/docs/build-plugins/)
+
+## Project instructions on coding tasks
+
+The installed plugin provides the brief workflow on session start. Opening a session or
+asking a read-only question does not write anything. On the first authorized coding task,
+the lead agent inspects the target project and uses the native file editor to create its
+`AGENTS.md` if missing. The equivalent shell command is `swarm-board brief-init "<project-root>"`.
+The command creates only a template and preserves any existing file. The agent fills the
+brief using repository facts and confirmed decisions. Later changes
+update the brief when they change a durable rule, such as a minimum supported version,
+data format, or acceptance check.
+
+The agent groups concrete questions and asks as many as needed to resolve implementation
+choices. For example, instead of asking for general import requirements, it can ask
+“If slot 3 contains an unknown item, should the import reject the whole build or keep the
+other slots and show a warning?” Answers become specific rules or acceptance examples.
+Unresolved choices stay open. Delegated workers send their questions to the lead.
+
+## Open one project at a time
+
+The database defaults to `%LOCALAPPDATA%/SwarmBoard/board.sqlite3` on Windows. Set
+`SWARM_BOARD_DB` to an absolute database path if your system has no `LOCALAPPDATA` or if
+you want to move the database. Use the same path for each client.
+
+```powershell
+$checkout = 'D:/projects/example'
+$handoffPath = 'D:/notes/review-export.md'
+swarm-board register example $checkout
+swarm-board add example export-review --title 'Review export behavior' --provider codex --model gpt-6.2-sol --effort medium --handoff $handoffPath
+swarm-board run example export-review --checkout $checkout
+swarm-board list example
+swarm-board search example 'export'
+swarm-board show example export-review
+swarm-board review example export-review
+```
+
+`$handoffPath` points to the existing Markdown scope and acceptance criteria. Register each
+other repository with its own project ID. The same task ID can appear in different projects.
+By default the worker runs in review or plan mode. For implementation, prepare a linked
+worktree in the registered repository and pass its path to `run --write --checkout`.
+Codex board runs reject interactive approval requests and retain their read-only or
+workspace-write sandbox. Antigravity board runs use native file tools for repository
+inspection. To approve a specific sandboxed command for one Antigravity run, pass it
+verbatim, for example:
+
+```powershell
+swarm-board run example <task> --checkout $checkout --allow-agy-command 'git status --short'
+```
+
+Replace `<task>` with the task ID. Supply this option only for command lines the caller
+has approved. It can be repeated for separate commands. The hook matches the whole line,
+respects existing deny rules, and provides no approval for sandbox bypass. The grant
+expires with the run. For other commands, work within existing permissions, run the step
+interactively, or reassign the task.
+
+Open the registered checkout or worktree in your agent. Its read-only MCP tools detect
+the project from the shared Git directory. If a host starts the MCP server outside the
+checkout, the agent can pass the absolute checkout path as `workspace` on its first board
+call. A bound server rejects a different workspace. The runner supplies project scope to
+its workers automatically. Use `list_tasks` for up to 20
+compact cards, `search_tasks` to rank exact ID and title matches before other text matches,
+and `show_task` to retrieve one handoff or report. Cards copy a bounded summary from the
+saved report, so listing tasks does not spend model tokens on a second summarization call.
+
+## Status and handover
+
+- The runner sets `running`. The provider hook records the `Stop` event for that run ID without
+  saving the transcript. A successful structured CLI result with a final report moves the
+  task to `review`. A failed invocation moves it to `blocked`. The lead marks it `done`
+  using `review` after checking the result.
+- To preserve partial progress, save a short Markdown report with `checkpoint <project> <task>
+  --report <path>`. If a runner was killed, confirm the provider process and its workers have
+  stopped, then use `recover <project> <task>` to mark it blocked. Inspect the worktree.
+  Use `assign <project> <task> --provider <name> --model <id>` to reassign it. The next run
+  receives the original handoff and the saved checkpoint.
+- Register substantial lead work at the start and checkpoint it after each milestone.
+  A directly run lead task stays `ready` in the board until a provider is launched through
+  the runner. Its checkpoint holds the latest progress for takeover.
+- Existing `scripts/swarm-memory.ps1` records stay in place. To bring an active task over,
+  add it using its existing `task.md` and attach its latest report as a checkpoint.
+
+Only run the launcher against sources trusted for normal agent work. Keep database and
+plugin settings local. Record short reports and keep credentials, player builds, and full
+transcripts out of the board.
+
+## Worker questions and user decisions
+
+The lead checks for unresolved choices before dispatch and asks the user through the main
+session's interactive question tool. Questions that apply to several tasks should be asked once.
+The lead can dispatch work that does not depend on those answers.
+
+If a headless worker is blocked by a decision, it starts its report with the standalone line
+`SWARM_NEEDS_INPUT`, then includes numbered questions and its checkpoint. The runner saves
+the report and marks the task `needs_input`. The lead can find these cards through MCP
+`list_questions` or `swarm-board questions <project>`, then read the full report with
+`show_task` or the equivalent CLI command.
+
+When all blocking decisions for one task are resolved, run
+`swarm-board answer <project> <task> --answers <markdown-file>`. This preserves the prior
+report, appends the confirmed decisions to the handoff, and returns the task to `ready`.
+Launch it again in the recorded checkout. Repeat for each affected task using the answers
+that apply to it. An answer does not start a worker by itself.

@@ -1,0 +1,3 @@
+{
+  "mcpServers": { "swarm-board": { "command": "swarm-board", "args": ["mcp"] } }
+}

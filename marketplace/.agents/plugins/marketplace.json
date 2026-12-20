@@ -1,0 +1,7 @@
+{
+  "name": "local-swarm-board",
+  "interface": { "displayName": "Local Swarm Board" },
+  "plugins": [
+    { "name": "swarm-board", "source": { "source": "local", "path": "./swarm-board" } }
+  ]
+}

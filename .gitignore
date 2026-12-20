@@ -1,0 +1,11 @@
+/target/
+/.agents/handoffs/
+/.env
+/.env.*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+*.log
