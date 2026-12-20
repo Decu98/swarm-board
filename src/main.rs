@@ -126,6 +126,26 @@ enum Action {
     },
 }
 
+fn default_db_path() -> Result<PathBuf> {
+    let absolute_env = |name| {
+        env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    let data_dir = if cfg!(target_os = "windows") {
+        absolute_env("LOCALAPPDATA").map(|path| path.join("SwarmBoard"))
+    } else if cfg!(target_os = "macos") {
+        absolute_env("HOME").map(|path| path.join("Library/Application Support/SwarmBoard"))
+    } else {
+        absolute_env("XDG_DATA_HOME")
+            .or_else(|| absolute_env("HOME").map(|path| path.join(".local/share")))
+            .map(|path| path.join("swarm-board"))
+    };
+    Ok(data_dir
+        .context("Cannot locate the user data directory; set SWARM_BOARD_DB to an absolute database path")?
+        .join("board.sqlite3"))
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match &cli.action {
@@ -145,12 +165,7 @@ fn main() -> Result<()> {
     }
     let path = match cli.db {
         Some(path) => path,
-        None => PathBuf::from(
-            env::var_os("LOCALAPPDATA")
-                .context("Set SWARM_BOARD_DB when LOCALAPPDATA is unavailable")?,
-        )
-        .join("SwarmBoard")
-        .join("board.sqlite3"),
+        None => default_db_path()?,
     };
     let db = board::Board::open(&path)?;
     match cli.action {
