@@ -8,9 +8,9 @@ pub fn validate_commands(commands: &[String]) -> Result<()> {
     if commands.iter().any(|command| {
         command.trim().is_empty()
             || command.trim() != command
-            || command
-                .chars()
-                .any(|c| c.is_control() || "|&;<>$%!`".contains(c))
+            || command.chars().any(|c| {
+                c.is_control() || "|&;<>$%!`".contains(c) || (cfg!(unix) && "*?[]{}~()".contains(c))
+            })
     }) {
         bail!("Each AGY approval must be one literal command line without shell operators or expansions");
     }
@@ -41,4 +41,16 @@ pub fn command_hook() -> Result<()> {
     };
     println!("{response}");
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::validate_commands;
+
+    #[test]
+    fn approved_commands_must_not_expand_shell_patterns() {
+        assert!(validate_commands(&["git status --short".into()]).is_ok());
+        assert!(validate_commands(&["git diff *.rs".into()]).is_err());
+        assert!(validate_commands(&["cat ~/notes.md".into()]).is_err());
+    }
 }

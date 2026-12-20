@@ -7,9 +7,29 @@ history, and checkpoints. Swarm Board works across separate Git repositories and
 
 ## Install
 
-From a Swarm Board source checkout, build with Rust and Cargo. On Windows, use an MSVC
-developer shell. The executable must be on `PATH` for whichever CLI you use. Install only
-the plugin entries for the clients you have.
+Install Git, Rust with Cargo, and a C compiler for the bundled SQLite dependency. From
+a Swarm Board source checkout, install the executable and the plugin entries for the
+clients you use. Those clients must be able to find `swarm-board` on their `PATH`.
+
+### macOS and Linux
+
+On macOS, use the Xcode Command Line Tools. On Linux, use your distribution's C toolchain.
+If Cargo's bin directory is missing from `PATH`, add it in your shell startup file.
+
+```sh
+cargo install --locked --path .
+export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+marketplace="$(pwd -P)/marketplace"
+claude plugin marketplace add "$marketplace"
+claude plugin install swarm-board@local-swarm-board
+codex plugin marketplace add "$marketplace"
+codex plugin add swarm-board@local-swarm-board
+agy plugin install "$marketplace/antigravity"
+```
+
+### Windows
+
+Run these commands from an MSVC developer shell.
 
 ```powershell
 cargo install --locked --path .
@@ -47,9 +67,27 @@ Unresolved choices stay open. Delegated workers send their questions to the lead
 
 ## Open one project at a time
 
-The database defaults to `%LOCALAPPDATA%/SwarmBoard/board.sqlite3` on Windows. Set
-`SWARM_BOARD_DB` to an absolute database path if your system has no `LOCALAPPDATA` or if
-you want to move the database. Use the same path for each client.
+| Platform | Default database path |
+|---|---|
+| Windows | `%LOCALAPPDATA%/SwarmBoard/board.sqlite3` |
+| macOS | `~/Library/Application Support/SwarmBoard/board.sqlite3` |
+| Linux | `$XDG_DATA_HOME/swarm-board/board.sqlite3`, or `~/.local/share/swarm-board/board.sqlite3` |
+
+Set `SWARM_BOARD_DB` to an absolute path to use a different local database. Use the same
+path for each client.
+
+On macOS or Linux:
+
+```sh
+checkout="$HOME/projects/example"
+handoff="$HOME/notes/review-export.md"
+swarm-board register example "$checkout"
+swarm-board add example export-review --title 'Review export behavior' --provider codex --model gpt-6.2-sol --effort medium --handoff "$handoff"
+swarm-board run example export-review --checkout "$checkout"
+swarm-board list example
+```
+
+On Windows (PowerShell):
 
 ```powershell
 $checkout = 'D:/projects/example'
