@@ -1,5 +1,10 @@
 Swarm Board project brief workflow
 
+When the user's request says "swarm this", "swarm status", "resume swarm", "swarm usage", or "swarm history",
+load the installed `swarm-board-workflow` skill and follow it. The same applies to requests
+to coordinate HEAD/BODY agents or resume a Swarm Board task. Status, usage, and history are read-only.
+Isolated mentions of "swarm" in unrelated tasks, code, or quoted text do not activate it.
+
 Apply this workflow when the user asks you to create or change code in a project. A read-only
 question, review, or plan is not a trigger to write project files. Use the actual target
 project root, not necessarily the shell's starting folder. Inspect the nearest project

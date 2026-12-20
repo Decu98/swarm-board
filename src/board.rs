@@ -1,4 +1,5 @@
 use crate::{
+    history::History,
     usage::{self, Actual, Estimate},
     Provider,
 };
@@ -10,6 +11,7 @@ use std::{env, path::Path, time::Duration};
 
 pub struct Board(Connection);
 pub const NEEDS_INPUT: &str = "SWARM_NEEDS_INPUT";
+const BLOCKED: &str = "SWARM_BLOCKED";
 
 #[derive(Serialize)]
 pub struct Card {
@@ -221,19 +223,51 @@ impl Board {
 
     pub fn usage(&self, project: &str, task: &str) -> Result<Vec<Value>> {
         self.show(project, task)?;
-        let mut stmt = self.0.prepare(
-            "SELECT json_object(
+        let mut stmt = self.usage_rows()?;
+        let rows = stmt.query_map(params![project, task], |row| row.get::<_, String>(1))?;
+        rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+    }
+
+    pub fn history(&self, project: &str, limit: usize) -> Result<History> {
+        let tx = self.0.unchecked_transaction()?;
+        self.root(project)?;
+        let tasks = {
+            let mut stmt = tx.prepare(
+                "SELECT id,title,status,provider,summary FROM tasks
+                 WHERE project=?1 ORDER BY provider,id",
+            )?;
+            let rows = stmt.query_map([project], card)?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut history = History::new(project, tasks);
+        {
+            let mut stmt = self.usage_rows()?;
+            let mut rows = stmt.query(params![project, Option::<&str>::None])?;
+            while let Some(row) = rows.next()? {
+                let mut run: Value = serde_json::from_str(&row.get::<_, String>(1)?)?;
+                run["task"] = row.get::<_, String>(0)?.into();
+                run["recorded_at_utc"] = row.get::<_, Option<String>>(2)?.into();
+                history.record(run, limit);
+            }
+        }
+        tx.commit()?;
+        Ok(history)
+    }
+
+    fn usage_rows(&self) -> Result<rusqlite::Statement<'_>> {
+        Ok(self.0.prepare(
+            "SELECT r.task,json_object(
                'run',r.id,'provider',r.provider,'state',r.state,'model',u.model,'effort',u.effort,
                'estimated_input_tokens',u.estimated_input_tokens,
                'estimated_output_tokens',u.estimated_output_tokens,'expected_turns',u.expected_turns,
                'input_tokens',u.input_tokens,'output_tokens',u.output_tokens,
                'cached_input_tokens',u.cached_input_tokens,'cache_write_input_tokens',u.cache_write_input_tokens,
-               'actual_model',u.actual_model,'actual_effort',u.actual_effort,'usage_source',u.usage_source)
+               'actual_model',u.actual_model,'actual_effort',u.actual_effort,'usage_source',u.usage_source),
+               (SELECT MIN(recorded_at) FROM events
+                WHERE run=r.id AND kind IN ('runner','body_report'))
              FROM runs r LEFT JOIN run_usage u ON u.run=r.id
-             WHERE r.project=?1 AND r.task=?2 ORDER BY r.id DESC",
-        )?;
-        let rows = stmt.query_map(params![project, task], |row| row.get::<_, String>(0))?;
-        rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+             WHERE r.project=?1 AND (?2 IS NULL OR r.task=?2) ORDER BY r.id DESC",
+        )?)
     }
 
     pub fn start(
@@ -281,7 +315,13 @@ impl Board {
         Ok(run)
     }
 
-    pub fn finish(&self, run: i64, report: Option<&str>, actual: &Actual) -> Result<()> {
+    pub fn finish(
+        &self,
+        run: i64,
+        report: Option<&str>,
+        actual: &Actual,
+        failure: Option<&str>,
+    ) -> Result<()> {
         let tx = self.0.unchecked_transaction()?;
         let state = report.map(report_state).unwrap_or("blocked");
         if tx.execute(
@@ -294,6 +334,7 @@ impl Board {
         record_actual(&tx, run, actual)?;
         let summary = report
             .map(summary)
+            .or_else(|| failure.map(summary))
             .unwrap_or_else(|| "Runner stopped before returning a report.".into());
         tx.execute(
             "UPDATE tasks SET status=?2,report=COALESCE(?3,report),summary=?4
@@ -383,7 +424,7 @@ impl Board {
                 |row| row.get::<_, i64>(0),
             )
             .context("No active run to recover")?;
-        self.finish(run, None, &Actual::default())
+        self.finish(run, None, &Actual::default(), None)
     }
 
     pub fn hook(&self, provider: Provider, payload: serde_json::Result<Value>) -> Result<()> {
@@ -473,10 +514,10 @@ fn record_actual(db: &Connection, run: i64, actual: &Actual) -> Result<()> {
 }
 
 fn report_state(report: &str) -> &'static str {
-    if report.lines().map(str::trim).find(|line| !line.is_empty()) == Some(NEEDS_INPUT) {
-        "needs_input"
-    } else {
-        "review"
+    match report.lines().map(str::trim).find(|line| !line.is_empty()) {
+        Some(NEEDS_INPUT) => "needs_input",
+        Some(BLOCKED) => "blocked",
+        _ => "review",
     }
 }
 
@@ -485,7 +526,9 @@ fn summary(report: &str) -> String {
         .lines()
         .map(str::trim)
         .find(|line| {
-            !line.is_empty() && !line.starts_with('#') && !matches!(*line, "REPORT" | NEEDS_INPUT)
+            !line.is_empty()
+                && !line.starts_with('#')
+                && !matches!(*line, "REPORT" | NEEDS_INPUT | BLOCKED)
         })
         .unwrap_or(report);
     first.chars().take(240).collect()

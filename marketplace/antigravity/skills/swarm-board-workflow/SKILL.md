@@ -1,6 +1,6 @@
 ---
 name: swarm-board-workflow
-description: Use Swarm Board to coordinate HEAD and BODY agents, route tasks by service availability and quota, gather worker questions, and preserve handoffs across Claude Code, Codex, and Antigravity.
+description: 'Swarm Board workflow for requests like "swarm this", "swarm status", "resume swarm", "swarm usage", or "swarm history". Coordinate HEAD/BODY agents, handoffs, quotas, worker questions, and token usage.'
 ---
 
 # Swarm Board workflow
@@ -8,6 +8,15 @@ description: Use Swarm Board to coordinate HEAD and BODY agents, route tasks by 
 Swarm Board is the shared, project-scoped task store. Use its MCP tools for reading and the
 `swarm-board` CLI for board changes. The active Git checkout or worktree normally selects
 the project automatically.
+
+- **Swarm this** — plan and delegate the requested work as HEAD.
+- **Swarm status** — list the active project's task cards and waiting questions.
+- **Resume swarm** — read the active project's handoffs and checkpoints, then resume the
+  requested task. Ask which task to resume if more than one matches.
+- **Swarm usage** — show token estimates and measured usage for the requested task. Ask for
+  the task ID if the conversation and active project do not identify it.
+- **Swarm history** — run `swarm-board history <project>` for assignments, outcomes, and token
+  totals across the project. Use `--json` when the user requests an export.
 
 ## Choose HEAD and BODY
 
@@ -47,6 +56,11 @@ the project automatically.
   implementation, scope, or verification. Answer what the repository already establishes.
   Ask the user about the remaining decisions via the lead session's interactive question tool.
   Give options with concrete effects. Dispatch independent work while answers are pending.
+- Preserve existing behavior during redesigns. Resolve conflicting requirements in the
+  handoff before relaunching. If a worker cannot run a check, HEAD runs that check. Use
+  `SWARM_BLOCKED` as the first report line when the environment prevents implementation.
+- Split large panel rewrites into reviewable slices. Identify the existing helpers to
+  reuse and inspect the first diff before assigning the rest.
 - Workers report blockers as a final response with `SWARM_NEEDS_INPUT` on its first nonblank
   line, followed by numbered questions, progress, and the next step. The runner or HEAD saves
   the report and pauses the task in `needs_input`.
@@ -75,6 +89,8 @@ the project automatically.
    even when it has a checkpoint.
 3. For a CLI BODY use `swarm-board run <project> <task> --checkout <path>`. The default is
    read-only. Add `--write` only for authorized edits in a separate linked worktree.
+   The runner checks it can write to the checkout before launching a write task. A
+   provider's own sandbox may still impose stricter restrictions.
    For a required Antigravity shell step, pass `--allow-agy-command "<exact command>"` only
    after the caller approves that exact command. Prefer native tools for ordinary file reads.
    For a native BODY, HEAD registers the task and tracks the native handle. Keep native BODY

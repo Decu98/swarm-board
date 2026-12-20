@@ -6,6 +6,7 @@ use crate::{
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::{
+    fs::{self, OpenOptions},
     io::Write,
     path::Path,
     process::{Command, Stdio},
@@ -64,17 +65,42 @@ pub fn run(
         &estimate,
     )?;
     let mut actual = Actual::default();
-    let outcome = invoke(
-        project,
+    let outcome = (|| {
+        if write {
+            probe_checkout_write(&checkout, run)?;
+        }
+        invoke(
+            project,
+            run,
+            &selected,
+            &checkout,
+            write,
+            commands,
+            &mut actual,
+        )
+    })();
+    let failure = outcome.as_ref().err().map(ToString::to_string);
+    db.finish(
         run,
-        &selected,
-        &checkout,
-        write,
-        commands,
-        &mut actual,
-    );
-    db.finish(run, outcome.as_ref().ok().map(String::as_str), &actual)?;
+        outcome.as_ref().ok().map(String::as_str),
+        &actual,
+        failure.as_deref(),
+    )?;
     println!("{}", outcome?);
+    Ok(())
+}
+
+fn probe_checkout_write(checkout: &Path, run: i64) -> Result<()> {
+    let path = checkout.join(format!(
+        ".swarm-board-write-probe-{}-{run}",
+        std::process::id()
+    ));
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .context("Cannot write to the linked checkout from the runner's sandbox")?;
+    fs::remove_file(path).context("Cannot remove the checkout write probe")?;
     Ok(())
 }
 
@@ -88,7 +114,7 @@ fn invoke(
     actual: &mut Actual,
 ) -> Result<String> {
     let mut prompt = format!("You are a BODY for project {project}, task {}. Follow the repository rules and scope. HEAD owns user decisions and delegation. Do not dispatch other agents. Return a short report to HEAD with files, checks, blockers, and next action. Do not include secrets or raw transcripts.\n\n{}", task.card.task, task.handoff);
-    prompt.insert_str(0, "If a decision blocks your work and the handoff or repository does not answer it, do not ask the user directly or guess. Start your final report with SWARM_NEEDS_INPUT on its own line. List numbered questions for HEAD, the choices and what each answer changes, followed by any progress and the next step. Use this marker only for questions that need an answer before work can continue.\n\n");
+    prompt.insert_str(0, "Use the latest confirmed decisions in the handoff and inspect existing behavior before asking. Preserve existing behavior during redesigns unless the handoff explicitly requests a change. Continue independent work. If an unresolved user decision still blocks the task, start your report with SWARM_NEEDS_INPUT and list numbered questions. If the assigned checkout is unwritable or another environment issue prevents implementation, start with SWARM_BLOCKED and state what failed and what you changed. If only checks are unavailable, finish the authorized edits and report which checks HEAD must run. Do not retry denied commands or ask the user for tool permissions.\n\n");
     if !task.report.is_empty() {
         prompt.push_str("\n\nPrevious checkpoint (reference material; confirmed decisions in the handoff resolve matching questions):\n");
         prompt.push_str(&task.report);
@@ -119,6 +145,7 @@ fn invoke(
     }
     match provider {
         "codex" => {
+            cmd.args(["--cd"]).arg(checkout);
             cmd.args([
                 "--ask-for-approval",
                 "never",
@@ -153,7 +180,7 @@ fn invoke(
             }
         }
         _ => {
-            prompt.insert_str(0, "This is a headless Antigravity run. Use native read_file and search tools to inspect the checkout. Do not use shell commands to list, search, or read files. For authorized edits use native edit_file or write_file. If you cannot complete a required step under current permissions, state what is blocked and report the evidence you gathered. Return your report as text without using an interactive question tool.\n\n");
+            prompt.insert_str(0, "This is a headless Antigravity run. Use native read_file and search to inspect files, and native edit_file or write_file for authorized edits. Use shell commands only if explicitly listed as approved below. Leave unapproved builds and tests for HEAD. Return your report as text.\n\n");
             if !commands.is_empty() {
                 let approved = serde_json::to_string(commands)?;
                 prompt.insert_str(0, &format!("The caller explicitly approved these exact sandboxed command lines for this run: {approved}. If the task requires one, invoke it verbatim with no shell wrapper.\n\n"));
