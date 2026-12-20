@@ -100,6 +100,15 @@ enum Action {
         #[arg(long)]
         report: PathBuf,
     },
+    /// Record the result of a BODY run started through the HEAD client's native agent tool.
+    BodyReport {
+        project: String,
+        task: String,
+        #[arg(long)]
+        checkout: PathBuf,
+        #[arg(long)]
+        report: PathBuf,
+    },
     Recover {
         project: String,
         task: String,
@@ -227,6 +236,23 @@ fn main() -> Result<()> {
             task,
             report,
         } => db.checkpoint(&project, &task, &std::fs::read_to_string(report)?)?,
+        Action::BodyReport {
+            project,
+            task,
+            checkout,
+            report,
+        } => {
+            let checkout = checkout.canonicalize()?;
+            if runner::git_dir(&checkout, "--git-common-dir")? != db.root(&project)? {
+                bail!("Checkout belongs to a different project");
+            }
+            db.body_report(
+                &project,
+                &task,
+                &checkout.to_string_lossy(),
+                &std::fs::read_to_string(report)?,
+            )?;
+        }
         Action::Recover { project, task } => db.recover(&project, &task)?,
         Action::Review { project, task } => db.review(&project, &task)?,
         Action::Hook { provider } => {
