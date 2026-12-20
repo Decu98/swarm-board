@@ -48,6 +48,22 @@ published to local marketplaces, and Antigravity installs the local bundle direc
 · [Codex plugin hooks](https://learn.chatgpt.com/docs/hooks)
 · [Antigravity plugin hooks](https://antigravity.google/docs/build-plugins/)
 
+## Start the workflow with plain language
+
+Use these phrases in a normal prompt. The installed skill and startup hook tell the
+client when to load the Swarm Board workflow.
+
+| Say | What the agent does |
+|---|---|
+| "Swarm this: review the import changes" | Plans and delegates the request as HEAD. |
+| "Swarm status" | Lists the active project's tasks and waiting questions. |
+| "Resume swarm on export-review" | Reads the handoff and checkpoint, then continues the task. |
+| "Swarm usage for export-review" | Shows token estimates and measured usage for the task. |
+| "Swarm history" | Shows project assignments, outcomes, and token totals. |
+
+These are skill-selection cues. Clients select the skill based on the request. If a
+client misses the cue, select `swarm-board-workflow` from its skill picker.
+
 ## Project instructions on coding tasks
 
 The installed plugin provides the brief workflow on session start. Opening a session or
@@ -117,8 +133,9 @@ swarm-board run example <task> --checkout $checkout --allow-agy-command 'git sta
 Replace `<task>` with the task ID. Supply this option only for command lines the caller
 has approved. It can be repeated for separate commands. The hook matches the whole line,
 respects existing deny rules, and provides no approval for sandbox bypass. The grant
-expires with the run. For other commands, work within existing permissions, run the step
-interactively, or reassign the task.
+expires with the run. The hook denies other shell calls with a message telling the worker
+to use native file tools or leave the check to HEAD. Interactive Antigravity sessions use
+their own permission settings.
 
 Open the registered checkout or worktree in your agent. Its read-only MCP tools detect
 the project from the shared Git directory. If a host starts the MCP server outside the
@@ -194,6 +211,20 @@ Add `--final-request-usage` if the counters cover only the last model request, a
 Claude's foreground Agent hook. Pass `--actual-model` and `--actual-effort` when observed.
 Leave unavailable counts and observed settings unset.
 
+### View or export project history
+
+`swarm-board history <project>` shows task states, current assignments and summaries,
+token totals by provider, and the 20 most recent attempts. The attempt list includes the
+provider, model, effort, recorded outcome, and token counts. Use `--limit <count>` to
+change the number shown. The totals always cover the full project history.
+
+Use `swarm-board history <project> --json` to export the task summaries and all attempts
+for import into other tools. Redirect the output to a file if needed. The report keeps
+final-request-only counts separate. Each token total includes a count of the attempts
+that reported that field. Missing counts appear as `null` in JSON or a dash in the
+terminal. Current assignments count tasks once. Attempts and tokens follow the provider
+that ran each attempt, including retries.
+
 ## Worker questions and user decisions
 
 The lead checks for unresolved choices before dispatch and asks the user through the main
@@ -211,3 +242,8 @@ When all blocking decisions for one task are resolved, run
 report, appends the confirmed decisions to the handoff, and returns the task to `ready`.
 Launch it again in the recorded checkout. Repeat for each affected task using the answers
 that apply to it. An answer does not start a worker by itself.
+
+An environment blocker uses `SWARM_BLOCKED` as the first report line. If only build or test
+commands are unavailable, the worker finishes the edits and reports which checks HEAD
+must run. Before a write launch, the runner probes the linked checkout under its own
+permissions. The provider can still apply a stricter sandbox.

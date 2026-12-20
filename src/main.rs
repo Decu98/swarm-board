@@ -1,6 +1,7 @@
 mod agy;
 mod board;
 mod brief;
+mod history;
 mod mcp;
 mod runner;
 mod usage;
@@ -82,6 +83,16 @@ enum Action {
     Usage {
         project: String,
         task: String,
+    },
+    /// Show project assignments, task outcomes, and token history.
+    History {
+        project: String,
+        /// Export structured history, including all attempts by default.
+        #[arg(long)]
+        json: bool,
+        /// Cap the attempt list. Project totals still cover all recorded attempts.
+        #[arg(long)]
+        limit: Option<usize>,
     },
     Questions {
         project: String,
@@ -254,6 +265,21 @@ fn main() -> Result<()> {
             ))?;
         }
         Action::Usage { project, task } => board::print_json(&db.usage(&project, &task)?)?,
+        Action::History {
+            project,
+            json,
+            limit,
+        } => {
+            let history = db.history(
+                &project,
+                limit.unwrap_or(if json { usize::MAX } else { 20 }),
+            )?;
+            if json {
+                board::print_json(&history)?;
+            } else {
+                print!("{history}");
+            }
+        }
         Action::Questions { project } => board::print_json(&db.questions(&project)?)?,
         Action::Answer {
             project,

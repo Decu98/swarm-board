@@ -226,6 +226,10 @@ fn records_native_body_reports_and_questions() {
         ".",
         "--report",
         "report.md",
+        "--input-tokens",
+        "500",
+        "--output-tokens",
+        "30",
     ]));
     let output = checked(test_board(&scratch.0).args(["usage", "example", "question"]));
     let history: Vec<serde_json::Value> = serde_json::from_slice(&output).unwrap();
@@ -234,4 +238,86 @@ fn records_native_body_reports_and_questions() {
     assert_eq!(history[0]["effort"], "low");
     assert_eq!(history[1]["model"], "sonnet");
     assert_eq!(history[1]["effort"], "medium");
+
+    checked(test_board(&scratch.0).args(["review", "example", "complete"]));
+    let other_root = scratch.0.join("other-repo");
+    fs::create_dir(&other_root).unwrap();
+    checked(
+        Command::new("git")
+            .current_dir(&other_root)
+            .args(["init", "-q"]),
+    );
+    checked(test_board(&scratch.0).args(["register", "other", "other-repo"]));
+    let other = checked(test_board(&scratch.0).args(["history", "other", "--json"]));
+    let other: serde_json::Value = serde_json::from_slice(&other).unwrap();
+    assert_eq!(other["totals"]["attempts"], 0);
+    assert!(other["totals"]["measured"]["input"]["tokens"].is_null());
+
+    let output = checked(test_board(&scratch.0).args(["history", "example", "--json"]));
+    let report: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(report["task_states"]["done"], 1);
+    assert_eq!(report["task_states"]["review"], 1);
+    assert_eq!(report["totals"]["attempts"], 3);
+    assert_eq!(report["totals"]["estimated"]["input"]["attempts"], 3);
+    assert_eq!(report["totals"]["measured"]["input"]["tokens"], 500);
+    assert_eq!(report["totals"]["measured"]["output"]["tokens"], 30);
+    assert_eq!(report["totals"]["measured"]["input"]["attempts"], 1);
+    assert_eq!(
+        report["totals"]["final_request_only"]["input"]["tokens"],
+        200
+    );
+    assert_eq!(
+        report["totals"]["final_request_only"]["output"]["tokens"],
+        0
+    );
+    assert_eq!(report["providers"]["claude"]["assigned_tasks"], 1);
+    assert_eq!(report["providers"]["claude"]["attempts"], 2);
+    assert_eq!(report["providers"]["codex"]["assigned_tasks"], 1);
+    assert_eq!(report["attempts"].as_array().unwrap().len(), 3);
+    assert_eq!(report["attempts"][0]["task"], "question");
+    assert!(report["attempts"][0]["recorded_at_utc"].as_str().is_some());
+
+    let output =
+        checked(test_board(&scratch.0).args(["history", "example", "--json", "--limit", "1"]));
+    let limited: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(limited["totals"], report["totals"]);
+    assert_eq!(limited["attempts"].as_array().unwrap().len(), 1);
+    let output = checked(test_board(&scratch.0).args(["history", "example"]));
+    let terminal = String::from_utf8(output).unwrap();
+    assert!(terminal.contains("Verified the example."));
+    assert!(terminal.contains("Used plain text."));
+    assert!(terminal.contains("Measured 200 / 0 (last request)"));
+    assert!(!terminal.contains("Inspect the example."));
+
+    checked(test_board(&scratch.0).args([
+        "add",
+        "other",
+        "blocked",
+        "--title",
+        "Blocked test",
+        "--provider",
+        "claude",
+        "--model",
+        "sonnet",
+        "--handoff",
+        "handoff.md",
+    ]));
+    fs::write(
+        scratch.0.join("report.md"),
+        "SWARM_BLOCKED\nCheckout is read-only.",
+    )
+    .unwrap();
+    checked(test_board(&scratch.0).args([
+        "body-report",
+        "other",
+        "blocked",
+        "--checkout",
+        "other-repo",
+        "--report",
+        "report.md",
+    ]));
+    let output = checked(test_board(&scratch.0).args(["show", "other", "blocked"]));
+    let blocked: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(blocked["card"]["status"], "blocked");
+    assert_eq!(blocked["card"]["summary"], "Checkout is read-only.");
 }
